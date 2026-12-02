@@ -2,11 +2,10 @@ This README covers purpose and functionality of main folder .py files.
 
 Files are grouped by area: graph/network generation utilities, influence
 maximization, the core SIRS epidemic simulator, real-world dataset network
-construction, the Mean Field Approximation (MFA) pipeline, and the
-adaptive/MILP quarantine-seed-selection ("capstone") pipeline.
+construction, and the Mean Field Approximation (MFA) pipeline.
 
 Several files reference other modules that no longer exist in the repo
-(informingcontact.py, lt_ic_loss_function.py, milp_local.py, etc. have been
+(informingcontact.py, lt_ic_loss_function.py, etc. have been
 removed) or call functions with signatures that have since changed. Where a
 file is currently broken because of this, it is called out explicitly below
 rather than glossed over.
@@ -36,9 +35,8 @@ probability equal to that similarity. Returns `(correlated_graph, (x_vals,
 y_vals))` for plotting similarity vs. edge-presence.
 
 `create_social_graph(H, nE=None)` is the function actually used elsewhere in
-the repo (yjmob_network_creation.py, mfa_drive_compute.py,
-adaptive_seed_selection.py, milp.py) as the default social-graph generator
-from a contact graph: it builds radius-2 ego networks for every node,
+the repo (yjmob_network_creation.py, mfa_drive_compute.py) as the default
+social-graph generator from a contact graph: it builds radius-2 ego networks for every node,
 computes pairwise Jaccard similarity, ranks pairs by similarity, and samples
 `nE` edges (default `2 * H.number_of_edges()`) with probability proportional
 to `1/rank`, randomly assigning a direction to each sampled pair. Returns
@@ -53,40 +51,6 @@ parse.py:
 integers per line) and builds an undirected `networkx.Graph` via
 `G.add_edge(i, j)` for each line. Returns the graph. Used by
 extract_loss_calc.py to load experiment_data/facebook_network0.txt.
-
-
-network_setup.py:
-Shared network/beta-generation module whose purpose (stated in its own
-docstring) is to give adaptive_seed_selection.py and milp.py an identical
-contact/social network and identical per-node transmission-rate ("beta")
-assignments, so the two seed-selection approaches are actually compared on
-the same input rather than on independently regenerated random networks.
-
-Module-level config: `n=200`, `p=0.05` (Erdos-Renyi contact graph), `SEED=42`,
-`HETEROGENEOUS_BETA=True`, `beta_L=0.05`, `beta_R=0.25`, `Gamma=2` (shape
-parameter skewing the beta distribution toward `beta_R`), `num_simulations=10`.
-
-`laplacian_smooth_beta(G, beta_low, beta_high, lam, alpha, seed)` generates a
-spatially-smooth per-node beta assignment: draws Gaussian noise per node,
-smooths it via `(I + alpha*L)^-1` (L = graph Laplacian) so adjacent nodes get
-similar values, then rank-transforms the result to a `u**lam`-shaped
-distribution over `[beta_low, beta_high]`.
-
-`generate_global_betas(graph, num_sims, start_index)` returns `num_sims` beta
-maps (or scalars if `HETEROGENEOUS_BETA=False`), deterministic given
-`SEED + start_index + i`. `build_shared_network(num_sims)` builds the ER
-contact graph (isolated nodes removed, relabeled to consecutive integers), a
-social graph via `correlated_graphs.create_social_graph`, and the beta maps.
-
-`load_shared_network(path="shared_network.pkl", min_simulations=None)` is the
-entry point other scripts call: loads the pickle cache if present and its
-stored params match the current module config; extends the cached beta-map
-list in place if more simulations are requested than are cached; rebuilds
-from scratch if parameters changed or the cache is missing/invalid; and
-re-pickles to `path` whenever anything changed. Running the file directly
-forces a full rebuild and overwrite of shared_network.pkl.
-
-Reads/writes only shared_network.pkl (pickle, repo-root-relative by default).
 
 
 =====================================================
@@ -309,9 +273,8 @@ node gets a `name` attribute set to its stringified id (needed for GML
 round-tripping / Cytoscape display).
 
 Writes capstone_proj_data/high_school_social.gml and capstone_proj_data/
-high_school_contact_bin{1..19}.gml — these exact filenames are read back by
-drive_seed_selection.py. If `ping_cytoscape` (hardcoded True) is set, also
-pushes the networks to a running Cytoscape instance; there is no try/except
+high_school_contact_bin{1..19}.gml. If `ping_cytoscape` (hardcoded True) is
+set, also pushes the networks to a running Cytoscape instance; there is no try/except
 around the py4cytoscape calls, so this will fail/hang without Cytoscape
 running.
 
@@ -365,8 +328,7 @@ reproducible run to run) whether the contact "really" occurred. Produces:
   - capstone_proj_data/rc_weighted_contact_bin{1..N}.gml — ground-truth
     edges are those realized in bin i, but each edge's weight is the
     fraction of the *other* bins (leave-one-out) that also contain that
-    edge. This is the specific file family read by milp.py,
-    drive_seed_selection.py, and dual_optimization_driver.py.
+    edge.
 
 Note: the Bernoulli realization step is not seeded, so re-running this script
 regenerates different rc_contact_network_bin*.gml / rc_weighted_contact_bin*
@@ -494,205 +456,3 @@ Note: this file is currently non-runnable — its first import,
 `import lt_ic_loss_function as lc`, refers to a module that no longer exists
 anywhere in the repo. Any use of this script requires either restoring that
 module or reworking the loss-matrix computation it depends on.
-
-
-=====================================================
-Adaptive & MILP quarantine-seed-selection ("capstone") pipeline
-=====================================================
-
-This group of files compares strategies for choosing which nodes to
-quarantine over time on a real or synthetic contact network, under a shared
-per-timestep cost model that trades off epidemic spread against the cost of
-edges removed by quarantine.
-
-adaptive_seed_selection.py:
-Runs an SIRS-with-quarantine simulation (SIR.Simulate_SIR) and compares
-three strategies for re-selecting which nodes to quarantine every
-`batch_interval` (2) of `T` (100) steps: an adaptive stochastic hill-climber
-(`hill2`), a degree-based heuristic (`degree_based_selection`), and a random
-baseline (`random_seed_selection`), plus a no-quarantine reference
-(`no_quarantine_baseline_runs`). All three selection strategies choose
-`K = int(3/4 * n)` nodes per round — i.e. quarantining roughly 75% of the
-population at a time, not a small classic-influence-maximization seed set.
-
-`initialize(network=None, social=None)` must be called first. With both
-args None it loads the network shared with milp.py via
-`network_setup.load_shared_network`; given a GML path (optionally with a
-real social-network GML too) it loads and relabels those onto one shared
-integer id space instead.
-
-`global_cost_function(newly_infected, live_edges, seed_set_size, t_cur)`
-scores a batch window as the sum of two capped, normalized terms: newly
-infected count (normalized against the worst-case no-quarantine baseline)
-and cumulative edge-removal cost (normalized against a static worst-case
-bound — every edge lost every step — rather than a full-quarantine
-simulated counterfactual, because aggressive quarantine can suppress spread
-so effectively that it produces *less* cumulative edge loss than a realistic
-policy, which would make that counterfactual an unsound bound).
-
-`hill2()` initializes a random K-node seed set and per-node scalar
-"utilities" ~ U(0,1); at each batch boundary it updates every node's utility
-with an EWMA of the cost delta, then attempts exactly one add/drop swap per
-batch (softmax-weighted by utility) and accepts it if the resulting cost is
-no worse than the previous batch's. Across 10 simulation runs it keeps the
-most common resulting seed set, and records the full per-run per-batch seed
-history (`all_batch_seed_sets`) — this is what visualize_adaptive.py
-consumes. Returns a 12-tuple: (most_common_seed_set, all_cost_curves,
-all_infection_term_curves, all_edge_term_curves, all_edge_curves,
-all_newly_infected_counts, all_newly_infected_frac, all_state_vectors,
-tagged, all_batch_seed_sets, all_alpha_w_curves, all_beta_w_curves).
-`degree_based_selection()` and `random_seed_selection()` return an analogous
-11-tuple (no `all_batch_seed_sets`, plus `all_full_dynamics` in its place).
-
-`__main__` runs all three methods against the synthetic shared network,
-pickles hill2's per-batch seed sets and the social network to
-adaptive_seed_data.pkl (read by visualize_adaptive.py), and pushes each
-method's cost/infection/edge curves into cost_curve_store.py under labels
-"Degree-Based", "Random Seeds", "Adaptive" for later joint comparison plots.
-
-Depends on SIR.py, correlated_graphs.py, cost_curve_store.py,
-network_setup.py.
-
-
-visualize_adaptive.py:
-Post-processing/visualization only (no simulation) for hill2's results,
-examining which nodes get selected as quarantine seeds relative to their
-network centrality (degree, k-core coreness, betweenness — computed on the
-undirected social network).
-
-Reads adaptive_seed_data.pkl (produced by adaptive_seed_selection.py's
-__main__) for a single-network run, or adaptive_real_world.pkl (produced by
-dual_optimization_driver.py sweeping the rc_weighted_contact_bin{i}.gml
-files) for a multi-bin sweep.
-
-`plot_selected_seed_counts_by_metric_bin` bins nodes by each raw metric
-value and counts how many selected seeds fall in each bin, as a 3-panel bar
-chart with a KDE density overlay of the network-wide distribution; writes
-capstone_result_figures/adaptive_selected_seed_counts_by_metric_bin.pdf.
-`plot_selected_seed_counts_for_real_world_bins` repeats this per real-world
-bin, writing capstone_result_figures/
-adaptive_selected_seed_counts_real_world_bin{i}.pdf per bin.
-`plot_selected_seed_metric_heatmaps` condenses all real-world bins into one
-figure: 3 heatmaps (degree/coreness/betweenness) with network bin index on
-the x-axis, metric-value bin on the y-axis, and column-normalized selection
-fraction as color; writes
-capstone_result_figures/adaptive_selected_seed_metric_heatmaps.pdf.
-
-The `__main__` mode (single-network vs. real-world sweep) is chosen by a
-hardcoded `SELECTED_MODE` constant, not a CLI flag.
-
-Note: "selected" here is a boolean (selected at least once across all
-runs/batches) — the underlying per-node selection *frequency* is computed
-but discarded, so these plots show which nodes were ever picked, not how
-often.
-
-
-milp.py:
-An alternative to adaptive_seed_selection.py's heuristic hill-climb:
-formulates quarantine-seed and edge-removal selection jointly as a
-Mixed-Integer Linear Program, re-solved every `batch_interval` (5) steps via
-`scipy.optimize.milp`. Because the true SIR dynamics are nonlinear and can't
-be expressed inside a MILP, exposure is approximated by a linearized
-auxiliary binary `z_e = y_e * (1 - x_u) * (1 - x_v)` ("edge e is live and
-neither endpoint is quarantined"), encoded with the standard 4-constraint AND
-linearization per edge; the sum of z_e over a batch window stands in for
-actual epidemic exposure in the objective.
-
-`initialize(network=None, social=None)` mirrors adaptive_seed_selection.py's
-version (same shared-network loading via network_setup, same real-GML
-loading/relabeling path) and additionally runs `num_simulations`
-no-quarantine baseline trajectories via `baseline_infections` up front, used
-only as a normalization bound for the cost function.
-
-`global_cost_function(newly_infected, live_edges, t_cur)` uses the same
-two-term capped/normalized cost as adaptive_seed_selection.py (infection
-term bounded by the worst-case no-quarantine baseline, edge term bounded by
-a static worst-case bound for the same reason described there).
-
-`milp_seed_selection_stepwise()` builds the MILP constraint matrix once
-(`sum(x) <= K` where `K = int(3/4 * n)`, matching adaptive_seed_selection.py's
-budget, plus 4 linearization rows per edge), then for each simulation run
-re-solves the MILP at every batch boundary with an objective that rewards
-keeping edges live (weighted by the edge-cost normalization) and penalizes
-the exposure proxy z_e (weighted by the infection-cost normalization);
-selected nodes/edges are held fixed until the next batch, and
-SIR.Simulate_SIR is called per batch with those seeds and `q="r"`. Returns a
-10-tuple: (winner_sets, all_cost_curves, all_infection_term_curves,
-all_edge_term_curves, all_edge_curves, all_newly_infected_counts,
-all_newly_infected_frac, all_full_dynamics, all_alpha_w_curves,
-all_beta_w_curves).
-
-`__main__` runs against the synthetic shared network and pushes results into
-cost_curve_store.py under the "MILP" label — milp.py does not write any
-figure directly itself. Depends on correlated_graphs.py, network_setup.py,
-SIR.py, cost_curve_store.py.
-
-
-dual_optimization_driver.py:
-Orchestrates both adaptive_seed_selection.py's `hill2()` and milp.py's
-`milp_seed_selection_stepwise()` (as library calls, not subprocesses) against
-the real-world rc_weighted_contact_bin{i}.gml family, for a configurable list
-of bins (`--bins`, default 12-19) and method selection (`--methods
-{adaptive,milp,both}`, default both).
-
-Note: a module-level `RUN_MILP = False` kill-switch currently disables the
-MILP path regardless of `--methods`, and also skips writing the combined
-real_world_methods.pkl output entirely — only adaptive_real_world.pkl (the
-file visualize_adaptive.py's real-world mode reads) gets written by default,
-despite the docstring describing a combined-output default.
-
-Writes real_world_methods.pkl (only if RUN_MILP is True) and
-adaptive_real_world.pkl (whenever adaptive results exist), both to the
-current working directory. Produces no plots itself.
-
-
-cost_curve_store.py:
-Shared storage + comparison-plotting module that decouples
-adaptive_seed_selection.py, milp.py (and a since-removed milp_local.py
-variant, per METHOD_STYLE's remaining "MILP-Local" entry) from each other:
-each script independently computes its own cost curves and calls
-`push_curve(label, cost_curves, infection_curves=None, edge_curves=None,
-alpha_curves=None, beta_curves=None, batch_interval=1, T=None,
-path="cost_curves_data.pkl")` to merge its results into one shared pickle,
-so the scripts can be run separately, in any order/subset, and compared
-later in one figure.
-
-`_expand_to_ticks` repeats each method's once-per-batch cost value across
-the ticks its batch covers, so methods using different `batch_interval`
-values still align on one shared per-tick x-axis when compared.
-`plot_joint_cost_comparison()` plots mean +/- std cost over time for every
-method present in the store, writing
-capstone_result_figures/joint_cost_comparison.pdf. `plot_joint_cost_elements()`
-decomposes each method's total cost into its two capped, normalized
-components (infection term, edge term) for methods that have both
-populated, writing
-capstone_result_figures/joint_cost_elements_comparison.pdf.
-
-`__main__` just calls both plotting functions against whatever is currently
-in cost_curves_data.pkl — meant to be run manually after one or more of
-milp.py / adaptive_seed_selection.py have already populated the store.
-
-
-drive_seed_selection.py:
-A standalone comparison/visualization driver for adaptive_seed_selection.py
-only (does not call milp.py or cost_curve_store.py). For each bin in a
-configurable range, runs hill2, degree_based_selection, and
-random_seed_selection against either the "rc" or "high_school" dataset
-(`DATASET` enum, hardcoded), and renders a combined figure: a network-topology
-panel (Kamada-Kawai layout, node color/size by degree) plus a triple-axis
-comparison panel (edge-fraction, newly-infected-fraction, and cost curves
-with std bands). Saves capstone_result_figures/dual_bin{bin_idx}.pdf per bin.
-
-Note: this script is currently broken. It unpacks each
-adaptive_seed_selection.py call into only 6 variables (e.g.
-`_, hill_cc, hill_ec, hill_nc, hill_nf, hill_dyn = asm.hill2()`), but
-hill2()/degree_based_selection()/random_seed_selection() currently return
-12-, 11-, and 11-tuples respectively — this unpacking raises
-`ValueError: too many values to unpack` on the very first call in the loop.
-The existing dual_bin10.pdf-dual_bin19.pdf files in capstone_result_figures/
-appear to be outputs from an earlier version of adaptive_seed_selection.py
-with shorter return signatures. Also note: unlike milp.py and
-dual_optimization_driver.py, this script's `initialize()` call only passes a
-contact-network path (no real social-network GML), so it always synthesizes
-its social network via correlated_graphs.create_social_graph rather than
-using the real rc_social_network.gml.
